@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neighborhood Choropleth Map</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+body { margin:0; font-family:system-ui,sans-serif; }
+#map { position:fixed; inset:0; }
+#panel { position:fixed; bottom:30px; left:10px; max-width:260px; background:#fff; color:#222; padding:10px; border-radius:8px; box-shadow:0 2px 8px #0004; }
+h1 { font-size:16px; margin:0 0 6px; }
+label { display:block; padding:3px 0; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+<h1>Chicago population by community area (v4)</h1>
+<div id="legend"></div>
+<div id="status">Loading…</div>
+</div>
+<script>
+const CENTER = [-87.65, 41.88];
+const ZOOM = 11;
+const statusBox = document.getElementById('status');
+window.addEventListener('error', e => { statusBox.textContent = 'Error: ' + e.message; });
+const map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER, zoom: ZOOM });
+function popup(e, text) { new maplibregl.Popup().setLngLat(e.lngLat).setText(text).addTo(map); }
+
+// City of Chicago open data: community area boundaries + ACS 2023 population estimates
+const AREAS = 'https://data.cityofchicago.org/resource/igwz-8jzy.geojson?$limit=100';
+const PEOPLE = 'https://data.cityofchicago.org/resource/t68z-cikk.json?acs_year=2023&$limit=200';
+const key = name => String(name).toLowerCase().replace(/[^a-z]/g, '');
+
+async function load() {
+  const [geo, rows] = await Promise.all([AREAS, PEOPLE].map(async url => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }));
+  const values = new Map(rows.map(r => [key(r.community_area), Number(r.total_population)]));
+  geo.features.forEach(f => {
+    f.properties.name = f.properties.community;
+    const v = values.get(key(f.properties.community));
+    f.properties.value = Number.isFinite(v) ? v : null;
+  });
+  const matched = geo.features.filter(f => f.properties.value !== null).length;
+  if (!matched) throw new Error('no neighborhood names matched');
+  return { data: geo, note: matched + ' of ' + geo.features.length + ' areas matched' };
+}
+
+map.on('load', async () => {
+  try {
+    const { data, note } = await load();
+    const nums = data.features.map(f => f.properties.value).filter(v => v !== null);
+    const min = Math.min(...nums), step = (Math.max(...nums) - min) / 4 || 1;
+    const colors = ['#deebf7', '#9ecae1', '#4292c6', '#08519c'];
+    const color = ['step', ['get', 'value'], colors[0]];
+    for (let i = 1; i < 4; i++) color.push(min + step * i, colors[i]);
+    map.addSource('areas', { type: 'geojson', data });
+    map.addLayer({ id: 'areas', type: 'fill', source: 'areas', paint: { 'fill-color': ['case', ['==', ['get', 'value'], null], '#ccc', color], 'fill-opacity': 0.65 } });
+    map.addLayer({ id: 'edges', type: 'line', source: 'areas', paint: { 'line-color': '#fff' } });
+    const bounds = new maplibregl.LngLatBounds();
+    const extend = c => typeof c[0] === 'number' ? bounds.extend(c) : c.forEach(extend);
+    data.features.forEach(f => extend(f.geometry.coordinates));
+    map.fitBounds(bounds, { padding: { top: 30, left: 20, right: 20, bottom: 200 }, duration: 0 });
+    document.getElementById('legend').innerHTML = colors.map((c, i) =>
+      '<div><span style="color:' + c + '">■</span> ' + Math.round(min + step * i) + ' to ' + Math.round(min + step * (i + 1)) + '</div>').join('');
+    statusBox.textContent = note;
+    map.on('click', 'areas', e => popup(e, e.features[0].properties.name + ': ' + (e.features[0].properties.value ?? 'no data')));
+  } catch (error) {
+    statusBox.textContent = 'Could not load data: ' + error.message;
+  }
+});
+</script>
+</body>
+</html>
